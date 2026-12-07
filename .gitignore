@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.pnpm-store/
+.pnpm-cache/
+*.local
+.env
+.env.*
+!.env.example
+*.zip
+.DS_Store
+.backup-shadcn/
+.backup-design/

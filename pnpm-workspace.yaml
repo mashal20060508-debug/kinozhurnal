@@ -1,0 +1,7 @@
+nodeLinker: hoisted
+storeDir: .pnpm-store
+cacheDir: .pnpm-cache
+
+# pnpm 11 проверяет свежесть релизов; vite 8.3.8 уже проверен в этом окружении.
+minimumReleaseAgeExclude:
+  - vite@8.3.8
