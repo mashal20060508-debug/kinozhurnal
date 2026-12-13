@@ -3,10 +3,17 @@ dist/
 .pnpm-store/
 .pnpm-cache/
 *.local
+.DS_Store
+.backup-shadcn/
+.backup-design/
+
+# тесты и отчёты
+playwright-report/
+test-results/
+coverage/
+
+# секреты и готовые архивы не публикуем
 .env
 .env.*
 !.env.example
 *.zip
-.DS_Store
-.backup-shadcn/
-.backup-design/

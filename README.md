@@ -1,51 +1,61 @@
 # Киножурнал
 
-Личный дневник просмотренных фильмов: название, год, оценка, дата просмотра и короткое впечатление. Данные хранятся в браузере в `localStorage`, сервер и внешняя база данных не нужны.
+Личный дневник просмотренных фильмов: название, год, оценка, дата просмотра и короткое впечатление. Данные хранятся в браузере в `localStorage`, у каждого пользователя свой дневник. Сервер и внешняя база не нужны, переменные окружения не требуются (`.env.example` не нужен).
 
-## Требования
+- Сайт: https://mashal20060508-debug.github.io/kinozhurnal/
+- Репозиторий: https://github.com/mashal20060508-debug/kinozhurnal
 
-- Node.js 20.19+ или 22.12+ (проект собран на Node 24).
-- pnpm 11 (или `corepack enable`).
+## Как войти (для проверяющего)
 
-## Установка и запуск
+Вход — учебная заглушка в браузере. На странице нажмите «Зарегистрироваться», придумайте любой логин (от 3 символов) и пароль (от 4), например `demo` / `demo-pass`. Аккаунты и записи видны только в вашем браузере. Настоящие пароли не вводите.
 
-```bash
-pnpm install
-pnpm run dev
-```
+## Запуск локально
 
-Dev-сервер откроется на `http://127.0.0.1:5173` — хост и порт закреплены в `vite.config.js`.
-
-Сборка и предпросмотр:
+Нужны Node.js 20.19+ или 22.12+ и npm (или pnpm).
 
 ```bash
-pnpm run build
-pnpm run preview
+npm install --legacy-peer-deps   # или: pnpm install
+npm run dev                      # http://127.0.0.1:5173
 ```
 
-Готовые файлы сборки попадают в `dist/`.
+Сборка и предпросмотр: `npm run build`, `npm run preview`.
 
-## Хранение данных
+## Тесты
 
-`localStorage` браузера: пользователи (`kinosurnal:v1:users`), сессия (`kinosurnal:v1:session`) и дневник каждого пользователя (`kinosurnal:v1:user:<userId>:films`). Данные не покидают устройство и удаляются вместе с данными сайта. Внешней БД нет, `.env` не требуется. Структура — в [ARCHITECTURE.md](ARCHITECTURE.md).
+```bash
+npm test                 # автотесты Vitest (tests/unit, tests/integration)
+```
 
-## Вход
+Smoke-тест Playwright проверяет основной сценарий на опубликованном сайте (регистрация, добавление фильма, перезагрузка, выход и вход, второй аккаунт не видит записи первого):
 
-Мок-авторизация: нажмите «Зарегистрироваться», придумайте любой логин (от 3 символов) и пароль (от 4). Это заглушка, настоящие пароли не вводите.
+```bash
+npx playwright install chromium
+# bash
+SMOKE_URL=https://mashal20060508-debug.github.io/kinozhurnal/ npm run test:smoke
+# PowerShell
+$env:SMOKE_URL="https://mashal20060508-debug.github.io/kinozhurnal/"; npm run test:smoke
+```
+
+## CI/CD
+
+Workflow `.github/workflows/ci.yml`:
+
+1. **Тесты и сборка** — на каждый push и pull request: `npm test`, проверка зависимостей (`npm audit`, не блокирует), `npm run build`.
+2. **Публикация** — на push в `main` сборка выкладывается на GitHub Pages по HTTPS (Settings → Pages → Source: GitHub Actions).
+3. **Smoke** — после публикации Playwright проходит основной сценарий на опубликованном адресе.
+
+## Хранение данных и безопасность
+
+- Структура данных, ключи и ограничения — в [ARCHITECTURE.md](ARCHITECTURE.md).
+- Аудит безопасности и исправления — в [SECURITY-AUDIT.md](SECURITY-AUDIT.md).
 
 ## Документы
 
-- [ARCHITECTURE.md](ARCHITECTURE.md) — структура данных, модули, ограничения.
 - [PRD.md](PRD.md) — сценарий, функции и границы версии.
 - [DESIGN.md](DESIGN.md) — визуальная система: цвета, типографика, отступы, запреты.
-- [SHADCN-MIGRATION.md](SHADCN-MIGRATION.md) — план перехода на shadcn/ui и ограничения среды.
 - [AGENTS.md](AGENTS.md) — правила работы с проектом.
-- [docs/reference-style.png](docs/reference-style.png) — референс стиля.
+- [docs/](docs/) — референсы стиля.
 
 ## Стек
 
-React 19 + Vite 8, Tailwind CSS 4, shadcn/ui на Radix UI, lucide-react. Код приложения — JavaScript/JSX; компоненты `src/components/ui/*.tsx` взяты из реестра shadcn с минимальными патчами.
-
-## Примечание об окружении
-
-Проект разрабатывался в песочнице DSH: Node.js и pnpm поставляются отдельным рантаймом и не входят в `PATH`, поэтому в `AGENTS.md` сохранены абсолютные пути того окружения. На обычной машине они не нужны — достаточно `node` и `pnpm` из `PATH`. `pnpm-workspace.yaml` фиксирует `nodeLinker: hoisted`, чтобы сборка работала в песочнице; на обычной машине этот режим тоже допустим.
+React 19 + Vite 8, Tailwind CSS 4, shadcn/ui на Radix UI, lucide-react; тесты — Vitest и Playwright.

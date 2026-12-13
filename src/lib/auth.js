@@ -1,5 +1,6 @@
 // Mock-авторизация для ИДЗ1: форма, пользователи и сессия живут только в localStorage.
-// Внешних систем нет, пароль не защищён по-настоящему (см. ARCHITECTURE.md, «Ограничения»).
+// Внешних систем нет: всё хранится в браузере, данные может прочитать и подменить любой с доступом к DevTools
+// (см. ARCHITECTURE.md, «Ограничения»). Пароль хранится как PBKDF2-хеш с солью, подбор ограничен блокировкой.
 import { getStorageKey } from './storage.js'
 
 export const AUTH_SCHEMA_VERSION = 1
@@ -10,10 +11,18 @@ export const PASSWORD_MAX = 64
 
 const USERS_KEY = 'kinosurnal:v1:users'
 const SESSION_KEY = 'kinosurnal:v1:session'
+const ATTEMPTS_KEY = 'kinosurnal:v1:login-attempts'
 // Id, под которым данные лежали до появления входа (v1 без авторизации).
 const LEGACY_USER_ID = 'local'
 // Имитация сетевого запроса: форма показывает «Входим…», как с настоящим сервером.
 const FAKE_LATENCY_MS = 450
+// Защита от подбора пароля: после MAX_FAILED неудач вход по этому логину блокируется.
+export const MAX_FAILED_ATTEMPTS = 5
+export const LOCK_MS = 30_000
+const ATTEMPT_MEMORY_MS = 10 * 60_000
+// Хеширование пароля: PBKDF2-SHA256 с индивидуальной солью.
+const PBKDF2_ITERATIONS = 100_000
+const HASH_ALGO = 'pbkdf2-sha256'
 
 export class AuthError extends Error {
   constructor(message, code = 'auth') {
@@ -45,15 +54,43 @@ function makeId() {
   return `user-${Date.now()}-${Math.random().toString(16).slice(2)}`
 }
 
-// Заглушка вместо настоящего хеширования: пароль не лежит в хранилище открытым текстом,
-// но защитой это не является.
-function mockHash(login, password) {
+// Старый хеш версии ИДЗ1 (слабый, без соли). Нужен только для входа старых пользователей:
+// при первом успешном входе их запись переводится на PBKDF2.
+export function legacyMockHash(login, password) {
   const input = `kinosurnal:${login}:${password}`
   let hash = 5381
   for (let index = 0; index < input.length; index += 1) {
     hash = ((hash << 5) + hash + input.charCodeAt(index)) | 0
   }
   return (hash >>> 0).toString(16)
+}
+
+function toHex(bytes) {
+  return [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
+function makeSalt() {
+  return toHex(globalThis.crypto.getRandomValues(new Uint8Array(16)))
+}
+
+async function hashPassword(password, salt) {
+  const encoder = new TextEncoder()
+  const key = await globalThis.crypto.subtle.importKey('raw', encoder.encode(password), 'PBKDF2', false, [
+    'deriveBits',
+  ])
+  const bits = await globalThis.crypto.subtle.deriveBits(
+    { name: 'PBKDF2', hash: 'SHA-256', salt: encoder.encode(salt), iterations: PBKDF2_ITERATIONS },
+    key,
+    256,
+  )
+  return toHex(bits)
+}
+
+async function verifyPassword(user, normalizedLogin, password) {
+  if (user.hashAlgo === HASH_ALGO && user.salt) {
+    return (await hashPassword(password, user.salt)) === user.passwordHash
+  }
+  return user.passwordHash === legacyMockHash(normalizedLogin, password)
 }
 
 export function normalizeLogin(login) {
@@ -139,6 +176,60 @@ function claimLegacyFilms(store, userId) {
   }
 }
 
+function readAttempts(store) {
+  try {
+    const parsed = JSON.parse(store.getItem(ATTEMPTS_KEY) ?? '{}')
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+function writeAttempts(store, attempts) {
+  try {
+    store.setItem(ATTEMPTS_KEY, JSON.stringify(attempts))
+  } catch {
+    // Счётчик попыток вспомогательный: без него вход продолжает работать.
+  }
+}
+
+function recordFailure(store, normalizedLogin) {
+  const now = Date.now()
+  const attempts = readAttempts(store)
+
+  for (const [name, entry] of Object.entries(attempts)) {
+    if (!entry || now - (entry.lastFailAt ?? 0) > ATTEMPT_MEMORY_MS) delete attempts[name]
+  }
+
+  const entry = attempts[normalizedLogin] ?? { count: 0, lockedUntil: 0 }
+  const count = entry.count + 1
+  attempts[normalizedLogin] = {
+    count,
+    lastFailAt: now,
+    lockedUntil: count >= MAX_FAILED_ATTEMPTS ? now + LOCK_MS : 0,
+  }
+  writeAttempts(store, attempts)
+}
+
+function clearFailures(store, normalizedLogin) {
+  const attempts = readAttempts(store)
+  if (attempts[normalizedLogin]) {
+    delete attempts[normalizedLogin]
+    writeAttempts(store, attempts)
+  }
+}
+
+function assertNotLocked(store, normalizedLogin) {
+  const entry = readAttempts(store)[normalizedLogin]
+  const remaining = (entry?.lockedUntil ?? 0) - Date.now()
+  if (remaining > 0) {
+    throw new AuthError(
+      `Слишком много неудачных попыток. Повторите через ${Math.ceil(remaining / 1000)} с.`,
+      'locked',
+    )
+  }
+}
+
 // Текущий пользователь по сессии или null. Сессия переживает перезагрузку страницы.
 export function getSessionUser() {
   const store = getStore()
@@ -167,10 +258,13 @@ export async function register({ login, password }) {
     throw new AuthError('Такой логин уже занят', 'exists')
   }
 
+  const salt = makeSalt()
   const user = {
     id: makeId(),
     login: String(login).trim(),
-    passwordHash: mockHash(normalized, password),
+    passwordHash: await hashPassword(password, salt),
+    salt,
+    hashAlgo: HASH_ALGO,
     createdAt: new Date().toISOString(),
   }
 
@@ -186,10 +280,23 @@ export async function login({ login: loginValue, password }) {
   await wait(FAKE_LATENCY_MS)
 
   const normalized = normalizeLogin(loginValue)
-  const user = readUsers(store).find((item) => normalizeLogin(item.login) === normalized)
+  assertNotLocked(store, normalized)
 
-  if (!user || user.passwordHash !== mockHash(normalized, password)) {
+  const users = readUsers(store)
+  const user = users.find((item) => normalizeLogin(item.login) === normalized)
+
+  if (!user || !(await verifyPassword(user, normalized, String(password ?? '')))) {
+    recordFailure(store, normalized)
     throw new AuthError('Неверный логин или пароль', 'credentials')
+  }
+
+  clearFailures(store, normalized)
+
+  // Старый пользователь (хеш без соли): переводим запись на PBKDF2 при успешном входе.
+  if (user.hashAlgo !== HASH_ALGO) {
+    const salt = makeSalt()
+    const upgraded = { ...user, salt, hashAlgo: HASH_ALGO, passwordHash: await hashPassword(password, salt) }
+    writeUsers(store, users.map((item) => (item.id === user.id ? upgraded : item)))
   }
 
   writeSession(store, user.id)
